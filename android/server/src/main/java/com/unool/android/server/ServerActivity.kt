@@ -1,9 +1,14 @@
 package com.unool.android.server
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -53,8 +58,29 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import java.net.NetworkInterface
+
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun requestIgnoreBatteryOptimizations(context: Context) {
+    if (isIgnoringBatteryOptimizations(context)) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+}
 
 class ServerActivity : ComponentActivity() {
 
@@ -163,6 +189,7 @@ private fun ServerScreen(context: android.content.Context) {
     val logs by ServerState.logs.collectAsState()
     val lastError by ServerState.lastError.collectAsState()
     val addresses = rememberLocalAddresses()
+    var batteryIgnored by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
 
     val savedConfig = remember { FrpcConfig.load(context) }
     var token by rememberSaveable { mutableStateOf(savedConfig.token) }
@@ -179,6 +206,13 @@ private fun ServerScreen(context: android.content.Context) {
 
     LaunchedEffect(logs.size) {
         if (logs.isNotEmpty()) logListState.animateScrollToItem(logs.lastIndex)
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            batteryIgnored = isIgnoringBatteryOptimizations(context)
+            delay(2000)
+        }
     }
 
     Column(
@@ -198,9 +232,19 @@ private fun ServerScreen(context: android.content.Context) {
         Text("监听端口：8888（与 PC 客户端协议版本 3 一致）", fontSize = 14.sp)
         Text("本机地址：${addresses.ifEmpty { "未检测到局域网地址" }}", fontSize = 14.sp)
         Text(
-            text = if (running) "状态：运行中（切后台后仍继续监听）" else "状态：已停止",
+            text = if (running) "状态：运行中（切后台/锁屏仍继续监听）" else "状态：已停止",
             fontSize = 14.sp,
             color = if (running) Color(0xFF1B7F3A) else Color(0xFFB3261E)
+        )
+        Text(
+            text = "电池优化：${if (batteryIgnored) "已忽略（推荐）" else "未忽略，锁屏可能断线"}",
+            fontSize = 13.sp,
+            color = if (batteryIgnored) Color(0xFF1B7F3A) else Color(0xFFB3261E)
+        )
+        Text(
+            text = "vivo/iQOO 另需：自启动、后台高耗电、后台运行、最近任务锁定",
+            fontSize = 11.sp,
+            color = Color.Gray
         )
         Text(
             text = "SakuraFrp：${if (tunnelRunning) "隧道已启动" else "未启动"}（自动启动：${if (autoStart) "开" else "关"}）",
@@ -244,13 +288,31 @@ private fun ServerScreen(context: android.content.Context) {
             ) { Text("SakuraFrp 配置", fontSize = 12.sp) }
         }
         Spacer(Modifier.height(8.dp))
+        Row {
+            Button(
+                onClick = {
+                    userDataText = UserDataFile.loadText(context)
+                    showUserDataDialog = true
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("编辑用户数据", fontSize = 12.sp) }
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = {
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                    }
+                    context.startActivity(intent)
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("应用设置", fontSize = 12.sp) }
+        }
+        Spacer(Modifier.height(8.dp))
         Button(
-            onClick = {
-                userDataText = UserDataFile.loadText(context)
-                showUserDataDialog = true
-            },
+            onClick = { requestIgnoreBatteryOptimizations(context) },
+            enabled = !batteryIgnored,
             modifier = Modifier.fillMaxWidth()
-        ) { Text("编辑用户数据", fontSize = 13.sp) }
+        ) { Text(if (batteryIgnored) "已忽略电池优化" else "关闭电池优化", fontSize = 12.sp) }
 
         Spacer(Modifier.height(12.dp))
         Text("运行日志（最近 200 行，最新在底部）", fontSize = 14.sp, fontWeight = FontWeight.Bold)

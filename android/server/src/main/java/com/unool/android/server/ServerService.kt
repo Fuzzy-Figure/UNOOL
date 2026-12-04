@@ -1,11 +1,14 @@
 package com.unool.android.server
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -40,22 +43,32 @@ class ServerService : Service() {
 
     private var worker: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
     }
 
+    /** Android 14+ 启动前台服务必须显式声明类型；这里只用 dataSync。 */
+    private fun startServerForeground(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(1, notification)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopNative()
             // 只关闭服务端，不结束 Service / App；通知栏保留"已停止"状态。
-            startForeground(1, buildNotification(running = false))
+            startServerForeground(buildNotification(running = false))
             return START_NOT_STICKY
         }
 
-        startForeground(1, buildNotification(running = true))
-        acquireWakeLock()
+        acquireKeepAliveLocks()
+        startServerForeground(buildNotification(running = true))
 
         if (worker == null) {
             val port = intent?.getIntExtra(EXTRA_PORT, 8888) ?: 8888
@@ -68,7 +81,8 @@ class ServerService : Service() {
                 }
                 ServerState.setRunning(false)
                 // 原生循环结束后只保留 Service，不再自动关闭 App。
-                startForeground(1, buildNotification(running = false))
+                releaseKeepAliveLocks()
+                startServerForeground(buildNotification(running = false))
             }, "unool-native-server").also { it.start() }
         }
 
@@ -84,7 +98,8 @@ class ServerService : Service() {
         else {
             ServerState.appendLog("[SakuraFrp] 未开启自动启动，当前仅局域网可连接")
         }
-        return START_NOT_STICKY
+        // 被系统回收后自动重建 Service，继续监听 8888。
+        return START_STICKY
     }
 
     private fun stopNative() {
@@ -92,18 +107,40 @@ class ServerService : Service() {
         ServerBridge.nativeStop()
         worker?.join(2000)
         worker = null
-        wakeLock?.let { if (it.isHeld) it.release() }
-        wakeLock = null
+        releaseKeepAliveLocks()
         ServerState.setRunning(false)
     }
 
-    private fun acquireWakeLock() {
-        if (wakeLock != null) return
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "unool:server").apply {
-            setReferenceCounted(false)
-            acquire()
+    private fun acquireKeepAliveLocks() {
+        if (wakeLock == null) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "unool:server").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
         }
+        if (wifiLock == null) {
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wifi != null) {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifi.createWifiLock(mode, "unool:server-wifi").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        }
+    }
+
+    private fun releaseKeepAliveLocks() {
+        wifiLock?.let { if (it.isHeld) it.release() }
+        wifiLock = null
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
     }
 
     private fun createChannel() {

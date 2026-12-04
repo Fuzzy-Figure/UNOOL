@@ -17,9 +17,10 @@
 namespace unool::shell {
 
 	namespace {
-		// 心跳：每秒一次；连续 10 秒没有任何回包判定掉线。
+		// 心跳：每秒一次；连续 30 秒没有任何回包才判定掉线。
+		// 安卓锁屏/切后台时网络可能短暂抖动，10 秒太容易误判。
 		constexpr float kHeartbeatSeconds = 1.0f;
-		constexpr float kTimeoutSeconds = 10.0f;
+		constexpr float kTimeoutSeconds = 30.0f;
 		// 掉线槽位的保留时长：与 server_config.json 的 network.reconnectTimeoutSec 默认值一致。
 		// 保留期内同账号重连会顶替回原槽位（房间成员身份随之保留）。
 		constexpr int kDisconnectedSlotKeepSeconds = 600;
